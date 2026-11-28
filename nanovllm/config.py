@@ -12,12 +12,18 @@ class Config:
     gpu_memory_utilization: float = 0.9
     tensor_parallel_size: int = 1
     enforce_eager: bool = False
+    attention_backend: str = "auto"
+    dtype: str = "auto"
     hf_config: AutoConfig | None = None
     eos: int = -1
     kvcache_block_size: int = 256
     num_kvcache_blocks: int = -1
 
     def __post_init__(self):
+        if self.attention_backend not in ("auto", "flash_attn", "sdpa"):
+            raise ValueError("attention_backend must be auto, flash_attn, or sdpa")
+        if self.dtype not in ("auto", "float16", "bfloat16", "float32"):
+            raise ValueError("dtype must be auto, float16, bfloat16, or float32")
         assert os.path.isdir(self.model)
         assert self.kvcache_block_size % 256 == 0
         assert 1 <= self.tensor_parallel_size <= 8
