@@ -64,3 +64,52 @@ See `bench.py` for benchmark.
 ## Star History
 
 [![Star History Chart](https://api.star-history.com/svg?repos=GeeeekExplorer/nano-vllm&type=Date)](https://www.star-history.com/#GeeeekExplorer/nano-vllm&Date)
+## T4 / SDPA attention backend
+
+The default `attention_backend="auto"` uses FlashAttention-2 on supported GPUs
+(Ampere or newer) when `flash_attn` is installed, and otherwise selects PyTorch
+SDPA's math backend. FlashAttention is optional: install this checkout with
+`pip install -e .` for SDPA, or `pip install -e '.[flash-attn]'` for FlashAttention.
+Install a CUDA-enabled PyTorch build compatible with your GPU first.
+
+On Turing GPUs such as T4, `dtype="auto"` converts BF16 model weights and KV cache
+to FP16. You can also explicitly request `dtype="float16"`. Explicit unsupported
+BF16 and FlashAttention requests fail with an actionable error.
+
+```python
+from nanovllm import LLM, SamplingParams
+
+if __name__ == "__main__":  # Required by multiprocessing's spawn mode for TP.
+    llm = LLM(
+        "/path/to/Qwen3-0.6B",
+        tensor_parallel_size=4,
+        attention_backend="sdpa",
+        dtype="float16",
+        max_model_len=512,
+        max_num_batched_tokens=128,
+        max_num_seqs=4,
+    )
+    print(llm.generate(["The capital of France is"], SamplingParams(max_tokens=32)))
+```
+
+SDPA supports variable-length prefill, chunked prefill, prefix reuse, GQA, and
+paged-cache decode. It gathers each sequence's cached K/V and applies a
+bottom-right causal mask when queries follow a cached prefix. This is a
+correctness-oriented fallback: Python loops, host length reads, dense cache
+gathers, and the math attention matrix add overhead and memory use. SDPA always
+runs eagerly (CUDA Graph capture is disabled automatically); it is not intended
+to match FlashAttention throughput. Start with short contexts and small batches.
+
+Validation on a T4 GPU (the smoke test checks the automatic FP16/eager fallback):
+
+```bash
+pip install -e '.[test]'
+python -m pytest -q tests/test_sdpa_attention.py
+python tests/tp_smoke.py /path/to/Qwen3-0.6B --tp 4 --output /tmp/tp4.json
+python tests/tp_smoke.py /path/to/Qwen3-0.6B --tp 1 --output /tmp/tp1.json
+```
+
+The smoke script uses greedy sampling for repeatable token comparisons, sends
+mixed-length requests, and repeats a prompt spanning multiple cache blocks to
+exercise chunked prefill and prefix reuse. Compare the output token IDs in both
+JSON files. Normal generation still uses the existing stochastic sampler.
